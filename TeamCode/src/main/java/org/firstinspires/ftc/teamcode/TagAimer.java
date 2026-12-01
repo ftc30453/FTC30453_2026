@@ -4,6 +4,7 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
 import org.firstinspires.ftc.vision.VisionPortal;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
@@ -15,8 +16,11 @@ import java.util.List;
  * Finds the hive's AprilTag with the webcam and works out how to turn the robot to face it.
  * Used by the autos (before each shot) and by driver.java (hold A in teleop).
  *
- * The angle comes from where the tag sits in the picture, so this needs no tag library or camera
- * calibration. The SDK's tag library has no BIOBUZZ tags, so the SDK's ftcPose would be null here.
+ * BIOBUZZ hive tags come in AprilTag CLUSTERS of 4 (Competition Manual 9.9): one cluster under each
+ * CELL, so 2 per hive. SDK 12's tag library knows them, and then reports each cluster as ONE
+ * AprilTagClusterDetection ("RED SCORING", "RED AUDIENCE", "BLUE AUDIENCE", "BLUE SCORING") and
+ * NOT as single tags. So this looks at both: cluster detections (angle from the SDK's ftcPose) and
+ * single tags (angle from where the tag sits in the picture).
  *
  * Setup:
  *   1. Mount the camera on the shooter end, pointing the way the shooter fires.
@@ -29,10 +33,26 @@ public class TagAimer {
 
     private static final String WEBCAM_NAME = "Webcam 1";
 
-    // The scoring tags on each hive (tag36h11). An empty list means that alliance doesn't aim.
-    // The audience tags (red 34, 37; blue 40, 41) are not on the hives, so they are left out.
-    public static final int[] RED_HIVE_TAG_IDS = {30, 31, 32, 33};
-    public static final int[] BLUE_HIVE_TAG_IDS = {42, 43, 44, 45};
+    // All the tags on each hive (tag36h11), from Competition Manual 9.9 and the SDK's BIOBUZZ library:
+    // red: 30-33 under the far-side CELL, 34-37 under the audience-side CELL;
+    // blue: 38-41 under the audience-side CELL, 42-45 under the far-side CELL.
+    // An empty list means that alliance doesn't aim.
+    public static final int[] RED_HIVE_TAG_IDS = {30, 31, 32, 33, 34, 35, 36, 37};
+    public static final int[] BLUE_HIVE_TAG_IDS = {38, 39, 40, 41, 42, 43, 44, 45};
+
+    // Something the camera sees on a hive: a whole cluster, or a single tag
+    public static class Sighting {
+        public final String label;     // e.g. "BLUE AUDIENCE cluster (75% of its tags)" or "Tag ID 40"
+        public final double bearing;   // degrees to turn to face it, positive = left
+        public final boolean red, blue;
+
+        Sighting(String label, double bearing, boolean red, boolean blue) {
+            this.label = label;
+            this.bearing = bearing;
+            this.red = red;
+            this.blue = blue;
+        }
+    }
 
     // If shots land to one side, the camera isn't lined up with the shooter.
     // Positive = aim further left, negative = aim further right.
@@ -83,19 +103,43 @@ public class TagAimer {
             return;
         }
         if (buttonDown && !recordButtonWasDown) {
-            recording = !recording;
             if (recording) {
-                recordingName = "rec-" + System.currentTimeMillis() / 1000;
-                recordedFrames = 0;
+                stopRecording();
+            } else {
+                startRecording();
             }
         }
         recordButtonWasDown = buttonDown;
+        recordTick();
+    }
 
+    // Start a new recording (the autos call this at Play). Named rec-<seconds since 1970>, which
+    // pull_recordings.py and match_tools.py use to line the pictures up with the match log.
+    public void startRecording() {
+        if (!hasCamera) {
+            return;
+        }
+        recording = true;
+        recordingName = "rec-" + System.currentTimeMillis() / 1000;
+        recordedFrames = 0;
+        lastFrameTime = 0;
+    }
+
+    public void stopRecording() {
+        recording = false;
+    }
+
+    // Call often while recording: saves a picture every RECORD_EVERY_MS
+    public void recordTick() {
+        if (!hasCamera || !recording) {
+            return;
+        }
         if (recordedFrames >= RECORD_MAX_FRAMES) {
             recording = false;
+            return;
         }
         long now = System.currentTimeMillis();
-        if (recording && now - lastFrameTime >= RECORD_EVERY_MS) {
+        if (now - lastFrameTime >= RECORD_EVERY_MS) {
             portal.saveNextFrameRaw(String.format("%s-%05d", recordingName, recordedFrames));
             recordedFrames++;
             lastFrameTime = now;
@@ -119,8 +163,8 @@ public class TagAimer {
         return hasCamera && (red ? RED_HIVE_TAG_IDS : BLUE_HIVE_TAG_IDS).length > 0;
     }
 
-    // The single tags in view. SDK 12.0 can also report tag clusters (AprilTagClusterDetection),
-    // which have no ID or center, so they are skipped here.
+    // Only the single tags in view (tags that aren't part of a cluster in the SDK's library).
+    // The hive tags come as clusters instead: use sightings() for those.
     public List<AprilTagSingleDetection> visibleTags() {
         List<AprilTagSingleDetection> tags = new ArrayList<>();
         if (hasCamera) {
@@ -133,17 +177,50 @@ public class TagAimer {
         return tags;
     }
 
+    // Everything the camera sees: each hive cluster (as one sighting) and each single tag
+    public List<Sighting> sightings() {
+        List<Sighting> list = new ArrayList<>();
+        if (!hasCamera) {
+            return list;
+        }
+        for (AprilTagDetection detection : aprilTag.getDetections()) {
+            if (detection instanceof AprilTagClusterDetection) {
+                AprilTagClusterDetection cluster = (AprilTagClusterDetection) detection;
+                String name = cluster.metadata != null ? cluster.metadata.name : "?";
+                // No pose (e.g. an uncalibrated camera): still seen, angle unknown -> treat as ahead
+                double bearing = (cluster.ftcPose != null ? cluster.ftcPose.bearing : 0) + AIM_OFFSET_DEG;
+                list.add(new Sighting(name + " cluster (" + cluster.percentClusterFound + "% of its tags)",
+                        bearing, name.startsWith("RED"), name.startsWith("BLUE")));
+            } else if (detection instanceof AprilTagSingleDetection) {
+                AprilTagSingleDetection tag = (AprilTagSingleDetection) detection;
+                list.add(new Sighting("Tag ID " + tag.id, bearingTo(tag),
+                        contains(RED_HIVE_TAG_IDS, tag.id), contains(BLUE_HIVE_TAG_IDS, tag.id)));
+            }
+        }
+        return list;
+    }
+
+    private static boolean contains(int[] ids, int id) {
+        for (int i : ids) {
+            if (i == id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Degrees to turn to face this alliance's hive, positive = turn left: the average of its
-    // scoring tags in view. Null when none of them are in view.
+    // clusters and tags in view. Null when none of them are in view.
     public Double bearingToHive(boolean red) {
+        if ((red ? RED_HIVE_TAG_IDS : BLUE_HIVE_TAG_IDS).length == 0) {
+            return null;
+        }
         double total = 0;
         int count = 0;
-        for (AprilTagSingleDetection tag : visibleTags()) {
-            for (int id : red ? RED_HIVE_TAG_IDS : BLUE_HIVE_TAG_IDS) {
-                if (tag.id == id) {
-                    total += bearingTo(tag);
-                    count++;
-                }
+        for (Sighting s : sightings()) {
+            if (red ? s.red : s.blue) {
+                total += s.bearing;
+                count++;
             }
         }
         return count > 0 ? (Double) (total / count) : null;

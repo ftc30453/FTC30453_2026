@@ -162,6 +162,8 @@ public class AutoOpStepByStep_Blue_4_6 extends LinearOpMode {
             // 10 move down to (6, 2)
             goToTile(5.8, 2, 0);
             goToTile(6, 2, 0);
+            // End with the shooter (robot's back) toward our drivers. The IMU reads turns backwards (see TURN_REVERSED), so in code -90 really faces the red side, shooter toward the blue drivers (mirrored on red).
+            goToTile(6, 2, -90);
         }
     }
 

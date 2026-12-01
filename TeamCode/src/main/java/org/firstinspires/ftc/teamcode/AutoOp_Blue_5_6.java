@@ -9,4 +9,6 @@ public class AutoOp_Blue_5_6 extends AutoBase {
     @Override protected double startCol() { return 5; }
     @Override protected double startRow() { return 6; }
     @Override protected boolean isRed() { return false; }
+    // The camera checks for the hive tag at the second shooting spot (see AutoBase.runRoute)
+    @Override protected boolean usesTagCamera() { return true; }
 }

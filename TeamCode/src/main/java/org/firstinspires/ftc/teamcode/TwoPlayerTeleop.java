@@ -11,8 +11,10 @@ import com.qualcomm.robotcore.util.ElapsedTime;
  * gamepad1 (driver): left stick drive, right stick X turn, D-pad slow move, Y reset heading,
  *                    Start switch robot/field view,
  *                    Back start/stop camera recording
- * gamepad2 (operator): right trigger shoot, left trigger shooter reverse, X feed, B feed reverse,
- *                      right bumper intake, left bumper intake reverse
+ * gamepad2 (operator): right trigger shoot (feeds by itself once at speed), left trigger shooter
+ *                      reverse, B feed reverse, X feed (only needed if AUTO_FEED is off),
+ *                      Y switches between the far (4, 6) and close (4, 5) shot,
+ *                      right bumper intake, left bumper intake reverse. See shooter.java.
  */
 @TeleOp(name = "Two Player Control", group = "Linear Opmode")
 public class TwoPlayerTeleop extends LinearOpMode {
@@ -22,6 +24,9 @@ public class TwoPlayerTeleop extends LinearOpMode {
         driver driver = new driver(hardwareMap, telemetry);
         intaker intaker = new intaker(hardwareMap, telemetry);
         shooter shooter = new shooter(hardwareMap, telemetry);
+        // The operator's Y is free here (Y resets the heading only on the driver's gamepad1),
+        // so the close/far switch goes on Y. Manual Control keeps it on A.
+        shooter.useYForShotSwitch();
 
         ElapsedTime runtime = new ElapsedTime();
 

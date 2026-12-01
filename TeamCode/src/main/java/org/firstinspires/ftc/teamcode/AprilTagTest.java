@@ -4,15 +4,15 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 
-import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
 import java.util.List;
 
 /*
  * Sets up AprilTag aiming. The motors stay off unless A is held.
  *
- *   Point the camera at a hive: the screen lists each tag's ID. Hive IDs go in TagAimer's
- *   RED_HIVE_TAG_IDS and BLUE_HIVE_TAG_IDS.
+ *   Point the camera at a hive: the screen lists what it sees. The hive's tags come as clusters
+ *   ("RED SCORING", "BLUE AUDIENCE"...), other tags by ID. "Red / Blue hive seen" is what the
+ *   autos use to decide whether the tag was seen.
  *   Hold A with a tag off to one side: the robot must turn to bring it to the middle, and stop.
  *   If it turns away from the tag, set AIM_TURN_REVERSED = true in TagAimer.
  */
@@ -41,24 +41,27 @@ public class AprilTagTest extends LinearOpMode {
 
         while (opModeIsActive()) {
 
-            List<AprilTagSingleDetection> tags = aimer.visibleTags();
-            AprilTagSingleDetection closest = null;
+            // Hive tags show up as clusters (e.g. "BLUE AUDIENCE cluster"), other tags as single IDs
+            List<TagAimer.Sighting> seen = aimer.sightings();
+            TagAimer.Sighting closest = null;
 
-            telemetry.addLine("Hold A = turn toward the tag closest to center");
+            telemetry.addLine("Hold A = turn toward what's closest to center");
             telemetry.addData("Camera", aimer.hasCamera() ? "found" : "NOT FOUND");
-            telemetry.addData("Tags in view", tags.size());
+            telemetry.addData("In view", seen.size());
 
-            for (AprilTagSingleDetection tag : tags) {
-                double bearing = aimer.bearingTo(tag);
-                telemetry.addData("  Tag ID " + tag.id, "%.1f deg %s", bearing, bearing > 0 ? "left" : "right");
-                if (closest == null || Math.abs(bearing) < Math.abs(aimer.bearingTo(closest))) {
-                    closest = tag;
+            for (TagAimer.Sighting s : seen) {
+                telemetry.addData("  " + s.label, "%.1f deg %s%s", s.bearing, s.bearing > 0 ? "left" : "right",
+                        s.red ? "  (red hive)" : s.blue ? "  (blue hive)" : "");
+                if (closest == null || Math.abs(s.bearing) < Math.abs(closest.bearing)) {
+                    closest = s;
                 }
             }
+            telemetry.addData("Red hive seen", aimer.bearingToHive(true) != null);
+            telemetry.addData("Blue hive seen", aimer.bearingToHive(false) != null);
 
             double turn = 0;
             if (gamepad1.a && closest != null) {
-                turn = aimer.turnPower(aimer.bearingTo(closest));
+                turn = aimer.turnPower(closest.bearing);
             }
             lf.setPower(turn);
             lr.setPower(turn);

@@ -4,6 +4,7 @@ import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.IMU;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 
@@ -51,7 +52,8 @@ public abstract class AutoBase extends LinearOpMode {
     }
 
     private DcMotor lf, rf, lr, rr;
-    private DcMotor shootmotor, intakemotor;
+    private DcMotor intakemotor;
+    private DcMotorEx shootmotor;
     private CRServo feeder, leftIntake, rightIntake;
     private IMU imu;
 
@@ -70,12 +72,9 @@ public abstract class AutoBase extends LinearOpMode {
     private double prevLr = 0;
     private double prevRr = 0;
 
-    // Gobilda 537.7 ticks/rev on a 104 mm wheel
-    private final double ticksPerInch = 41.8;
-
-    // Mecanum wheels slip sideways, so a strafe moves less than the encoders count.
-    // Measure on the robot: strafe a known distance and divide real inches by what odometry says.
-    private final double strafeEfficiency = 0.85;
+    // Encoder ticks -> inches. Set in DriveCalibration (measure with the Tracking Calibration OpMode).
+    private final double ticksPerInch = DriveCalibration.TICKS_PER_INCH;
+    private final double strafeEfficiency = DriveCalibration.STRAFE_EFFICIENCY;
 
     // The robot's real front is the motors' back, same as driver.java (which flips stick Y and X
     // but not turning). Drive and strafe powers are reversed; turning is not.
@@ -107,13 +106,14 @@ public abstract class AutoBase extends LinearOpMode {
         rf.setDirection(DcMotor.Direction.REVERSE);
         rr.setDirection(DcMotor.Direction.REVERSE);
 
-        shootmotor = hardwareMap.get(DcMotor.class, "shooter");
+        shootmotor = hardwareMap.get(DcMotorEx.class, "shooter");
         intakemotor = hardwareMap.get(DcMotor.class, "intake_motor");
 
         // Same shooter setup as teleop's shooter: with RUN_USING_ENCODER, the power sets a speed that is held steady
         shootmotor.setDirection(DcMotor.Direction.FORWARD);
         shootmotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         shootmotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        shooter.applyTunedPidf(shootmotor);   // tuned speed controller, same as teleop
         feeder = hardwareMap.get(CRServo.class, "feeder_motor");
         leftIntake = hardwareMap.get(CRServo.class, "left_intake");
         rightIntake = hardwareMap.get(CRServo.class, "right_intake");
@@ -159,12 +159,66 @@ public abstract class AutoBase extends LinearOpMode {
 
 //        aimer = new TagAimer(hardwareMap);
 
+        // The camera starts now, during INIT, so it is ready by the time it's needed (it takes a
+        // second or two): for autos that look for the hive's AprilTag, and for recording
+        if (usesTagCamera() || AutoSettings.RECORD_AUTO) {
+            tagCamera = new TagAimer(hardwareMap);
+            if (usesTagCamera()) {
+                telemetry.addData("Camera", tagCamera.canAim(isRed())
+                        ? "ready, looking for the " + (isRed() ? "red" : "blue") + " hive tag"
+                        : "NOT FOUND (\"Webcam 1\" in the config?) - will shoot without it");
+            }
+            if (AutoSettings.RECORD_AUTO) {
+                telemetry.addData("Recording", tagCamera.hasCamera() ? "will record this auto" : "no camera");
+            }
+            telemetry.update();
+        }
+
+        BeeDashboard.startLog(getClass().getSimpleName());   // new match log file for this auto
+        sendDashboard("ready");
+
         waitForStart();
         startedAt = System.currentTimeMillis();
+        BeeDashboard.logEvent("AUTO", x, y, realHeading(), "play");
+        if (AutoSettings.RECORD_AUTO && tagCamera != null) {
+            tagCamera.startRecording();
+        }
 
         if (opModeIsActive()) {
             runRoute();
         }
+
+        // Teleop's dashboard picks up from where the auto ended
+        BeeOdometry.lastAutoPose = new double[]{x, y, realHeading()};
+        sendDashboard("done");
+        MatchLogger.stop();
+        if (tagCamera != null) {
+            tagCamera.stopRecording();
+        }
+    }
+
+    // Recording: AutoSettings.RECORD_AUTO records the camera during every auto, a picture every
+    // 0.5 s from Play to the end, saved on the Control Hub like teleop's Back-button recording.
+    // robot_detector\pull_recordings.py copies them to the computer.
+
+    // The IMU reads turns backwards on this robot (TURN_REVERSED), so the heading the route uses
+    // is mirrored around the start heading. This is the robot's real heading, for the dashboard.
+    private double realHeading() {
+        double h = 2 * startHeading - heading;
+        while (h > 180) h -= 360;
+        while (h <= -180) h += 360;
+        return h;
+    }
+
+    // Send the robot's position and shooter speed to the dashboard (BeeDashboard)
+    protected void sendDashboard(String status) {
+        // Every auto loop comes through here, so this is also where the recording saves its pictures
+        if (tagCamera != null) {
+            tagCamera.recordTick();
+        }
+        BeeDashboard.shooterSpeed = shootmotor.getVelocity();
+        BeeDashboard.shooterTarget = shooterStartedAt >= 0 ? shotSpeed : 0;
+        BeeDashboard.send("AUTO", x, y, realHeading(), status);
     }
 
     // When Play was pressed
@@ -172,6 +226,34 @@ public abstract class AutoBase extends LinearOpMode {
 
     protected long msSinceStart() {
         return System.currentTimeMillis() - startedAt;
+    }
+
+    // ---- Hive AprilTag (the Wait autos use it) ----
+    // A start file returns true to start the camera during INIT (see TagAimer for the setup)
+    protected boolean usesTagCamera() { return false; }
+    protected TagAimer tagCamera;
+
+    // Waits until the camera sees this alliance's hive tag, or until giveUpAtMs after Play.
+    // Returns true if it saw the tag, false if it gave up or there is no camera.
+    protected boolean waitForHiveTag(long giveUpAtMs) {
+        if (tagCamera == null || !tagCamera.canAim(isRed())) {
+            return false;
+        }
+        while (opModeIsActive() && msSinceStart() < giveUpAtMs) {
+            Double bearing = tagCamera.bearingToHive(isRed());
+            if (bearing != null) {
+                telemetry.addData("Hive tag", "SEEN, %.1f deg off center - shooting", bearing);
+                telemetry.update();
+                sendDashboard("tag seen");
+                return true;
+            }
+            telemetry.addData("Hive tag", "looking... gives up in %.1f s",
+                    (giveUpAtMs - msSinceStart()) / 1000.0);
+            telemetry.update();
+            sendDashboard("looking for tag");
+            sleep(20);
+        }
+        return false;
     }
 
     // The route. A start file can replace it with its own (see AutoOp_Blue_4_1_Wait).
@@ -187,7 +269,7 @@ public abstract class AutoBase extends LinearOpMode {
         // turn around so the shooter faces the hive
         goToTile(4, 6, 0);
         // 02 first shot: feeds for twice as long, to empty the preloaded balls
-        shoot(FIRST_SHOT_FEED_MS);
+        shoot(AutoSettings.FIRST_SHOT_FEED_MS);
 
         // The intake starts on the way, so it is already running when the robot arrives.
         startIntake();
@@ -210,13 +292,143 @@ public abstract class AutoBase extends LinearOpMode {
         goToTile(3.8, 1.5, 180);
         goToTile(3.85, 1, 180);
         stopIntake();
+
+        // If the camera can't see our hive's AprilTag from here, shoot from the other side (the
+        // top) instead. There's no time to park after that, so only if it's early enough.
+        if (hiveTagMissing(AutoSettings.TAG_LOOK_MS) && msSinceStart() < AutoSettings.OTHER_SIDE_LATEST_MS) {
+            shootFromOtherSide(4, 6, 0, shooter.FAR_SHOT_SPEED, AutoSettings.FEED_MS);
+            return;
+        }
         shoot();
 
-        // 08 park: straight there on a diagonal, without turning
-        goToTile(3.8, 1.5, 180);
-        goToTile(5.75, 1.2, 180);
-        goToTile(5.75, 1.2, -90);
+        // 08 park
+        park();
     }
+
+    // ---- The Wait autos' route (AutoOp_Blue_4_1_Wait, AutoOp_Red_3_6_Wait) ----
+    // The robot starts in its shooting spot, facing the hive. It watches for our hive's AprilTag:
+    //   - tag seen: with WAIT_SHOOT_WHEN_TAG_SEEN it shoots right away (the shooter spins from
+    //     Play), otherwise at WAIT_DEADLINE_MS; then parks.
+    //   - no camera configured: shoots at WAIT_DEADLINE_MS, then parks (as before cameras).
+    //   - the camera works but never saw the tag by WAIT_DEADLINE_MS: goes under the hive and
+    //     takes the side shot (SIDE_SHOT_COL / ROW / HEADING / SPEED). No time to park after.
+    // All the numbers are in AutoSettings.
+    protected void waitRoute() {
+        boolean shootWhenSeen = AutoSettings.WAIT_SHOOT_WHEN_TAG_SEEN && hasTagCamera();
+        // With shootWhenSeen the shooter stays off until the tag is seen; shoot() then spins it up.
+        // Otherwise it spins up WAIT_SPINUP_MS before the deadline.
+        boolean spinning = false;
+        boolean sawTag = false;
+        while (opModeIsActive() && msSinceStart() < AutoSettings.WAIT_DEADLINE_MS) {
+            if (!sawTag && seesHiveTag()) {
+                sawTag = true;
+            }
+            if (shootWhenSeen && sawTag) {
+                break;   // in place and the tag is seen: spin up and shoot now
+            }
+            if (!shootWhenSeen && !spinning
+                    && msSinceStart() >= AutoSettings.WAIT_DEADLINE_MS - AutoSettings.WAIT_SPINUP_MS) {
+                startShooter();
+                spinning = true;
+            }
+            telemetry.addData("Deadline in", "%.1f s", (AutoSettings.WAIT_DEADLINE_MS - msSinceStart()) / 1000.0);
+            telemetry.addData("Hive tag", !hasTagCamera() ? "no camera - will shoot from here at the deadline"
+                    : sawTag ? "SEEN - will shoot from here"
+                    : "not seen yet (if not by the deadline: side shot)");
+            telemetry.update();
+            sendDashboard(sawTag ? "waiting, tag seen" : "waiting");
+            sleep(20);
+        }
+
+        if (hasTagCamera() && !sawTag) {
+            // The camera works but never saw the tag from here: side shot from the other side
+            shootFromOtherSide(AutoSettings.SIDE_SHOT_COL, AutoSettings.SIDE_SHOT_ROW,
+                    AutoSettings.SIDE_SHOT_HEADING, AutoSettings.SIDE_SHOT_SPEED, AutoSettings.FIRST_SHOT_FEED_MS);
+            return;
+        }
+        sendDashboard("tag seen, shooting");
+        shoot(AutoSettings.FIRST_SHOT_FEED_MS);
+        park();
+    }
+
+    // ---- Shot from the other side ----
+    // Timing settings (TAG_LOOK_MS, OTHER_SIDE_LATEST_MS, AUTO_END_MARGIN_MS) are in AutoSettings.
+
+    // From the bottom row near (4, 1): drive straight up column 4 UNDER the hive structure to
+    // (4, row), step over to column `col` if it isn't 4, turn to `heading`, and shoot at the given
+    // shooter speed, feeding for feedMs or as long as auto has left. The shooter spins at that
+    // speed on the way. Used by the full route ((4, 6) facing 0, far shot) and the Wait autos'
+    // side shot ((4.7, 5) turned 40, see AutoSettings).
+    //
+    // The hives hang overhead from pivots 43.95 in up (Competition Manual 9.6); only the frame's two
+    // legs stand on the floor, 49.46 in apart. Column 4 (column 3 on red) runs between the blue
+    // (red) leg and the middle, leaving about 3 in each side of an 18 in robot. Keep the robot short
+    // enough to fit under a hanging CELL. Row 5 and up is past the frame, so stepping sideways
+    // there is clear.
+    protected void shootFromOtherSide(double col, double row, double heading, double speed, long feedMs) {
+        telemetry.addData("Hive tag", "NOT SEEN - going under the hive to shoot from the other side");
+        telemetry.update();
+        setShotSpeed(speed);
+        startShooter();
+        // Out to row 2 first: at row 1 the robot's corners would hit the wall while turning
+        goToTile(4, 2, 180);
+        goToTile(4, 2, 0);           // turn around, below the hive frame
+        goToTile(4, row, 0);         // straight up column 4, under the hive
+        if (col != 4) {
+            goToTile(col, row, 0);   // step sideways, past the frame
+        }
+        if (heading != 0) {
+            goToTile(col, row, heading);   // turn the shooter toward the hive
+        }
+        long left = 30000 - AutoSettings.AUTO_END_MARGIN_MS - msSinceStart();
+        if (left > 500) {
+            shoot(Math.min(feedMs, left));
+        } else {
+            stopShooter();
+        }
+    }
+
+    // True when a camera is configured that can look for this alliance's hive tags
+    protected boolean hasTagCamera() {
+        return tagCamera != null && tagCamera.canAim(isRed());
+    }
+
+    // True when the camera sees this alliance's hive tag right now
+    protected boolean seesHiveTag() {
+        return hasTagCamera() && tagCamera.bearingToHive(isRed()) != null;
+    }
+
+    // True if the camera is working but can't see this alliance's hive tag within lookMs.
+    // No camera (or none configured) = false, so the auto carries on as normal.
+    protected boolean hiveTagMissing(long lookMs) {
+        if (tagCamera == null || !tagCamera.canAim(isRed())) {
+            return false;
+        }
+        return !waitForHiveTag(msSinceStart() + lookMs);
+    }
+
+    // The park every auto that shoots from the bottom row uses (this route and the Wait autos).
+    // PARK points need the robot at least partly in our LOADING ZONE (Competition Manual 10.5.4):
+    // a 12 x 24 in strip against the blue wall, rows ~1.5 to 2.5 (on red: the red wall, rows
+    // ~4.5 to 5.5). This parks in the middle of the zone's length, several inches into it
+    // (it used to be (5.75, 1.2), which only just touched the zone's corner). Column 5.9 still
+    // leaves room to turn without the robot's corners hitting the wall.
+    // From near (4, 1): up to the approach spot, straight across that row to the park column,
+    // then straight up (or down) to the park row without turning, then turn so the shooter faces
+    // our drivers. Going across first keeps the robot clear of the hive frame's leg, which a
+    // diagonal straight to a higher park row (like 2.7) would clip. The spots are in
+    // AutoSettings.java (also editable live from the dashboard).
+    protected void park() {
+        goToTile(AutoSettings.APPROACH_COL, AutoSettings.APPROACH_ROW, 180);
+        passTile(parkCol(), AutoSettings.APPROACH_ROW, 180);
+        goToTile(parkCol(), parkRow(), 180);
+        // End with the shooter (robot's back) toward our drivers. The IMU reads turns backwards (see TURN_REVERSED), so in code -90 really faces the red side, shooter toward the blue drivers (mirrored on red).
+        goToTile(parkCol(), parkRow(), AutoSettings.PARK_HEADING);
+    }
+
+    // The park spot: the full autos' by default; the Wait autos return their own (AutoSettings)
+    protected double parkCol() { return AutoSettings.PARK_COL; }
+    protected double parkRow() { return AutoSettings.PARK_ROW; }
 
     private static double tileToInches(double tile) {
         return (tile - 0.5) * TILE_INCHES;
@@ -334,6 +546,10 @@ public abstract class AutoBase extends LinearOpMode {
             minPower = passPower;
         }
 
+        // Where it's heading, for the match log's auto path accuracy
+        BeeDashboard.goalX = targetX;
+        BeeDashboard.goalY = targetY;
+
         long startTime = System.currentTimeMillis();
         long lastLoopTime = startTime;
         long stillSince = startTime;
@@ -450,6 +666,7 @@ public abstract class AutoBase extends LinearOpMode {
             telemetry.addData("Encoders FL FR BL BR", "%.0f %.0f %.0f %.0f",
                     prevLf, prevRf, prevLr, prevRr);
             telemetry.update();
+            sendDashboard("driving");
 
             idle();
         }
@@ -458,24 +675,31 @@ public abstract class AutoBase extends LinearOpMode {
         lastForward = 0;
         lastStrafe = 0;
         lastTurn = 0;
+        // Match log: where the robot stopped compared with where it was going
+        BeeDashboard.logEvent("AUTO", x, y, realHeading(), "arrived");
     }
 
-    // Shooting: the shooter needs SHOOTER_SPINUP_MS to get up to speed (it can spin up while the
-    // robot drives), then the feeder pushes balls in for FEED_MS. The feeder only runs once the robot
-    // has stopped at its spot, so no ball is fired on the way.
-    private static final double SHOOTER_POWER = 0.5;   // same as teleop's shooter cap
-    private static final long SHOOTER_SPINUP_MS = 2000;
-    private static final long FEED_MS = 3000;
-    protected static final long FIRST_SHOT_FEED_MS = 2 * FEED_MS;
-    // Feeder ("windmill") power while shooting. Auto only: teleop's feeder still runs at full power.
-    private static final double FEEDER_POWER = 0.7;
-    // The feeder pulses instead of running nonstop, so the shooter gets back up to speed between
-    // balls: on for FEED_PULSE_MS (about one ball), then off for FEED_PAUSE_MS. The shot still
-    // takes feedMs in all. Longer pause = more delay between balls.
-    private static final long FEED_PULSE_MS = 500;
-    private static final long FEED_PAUSE_MS = 500;
-    // A start file can give its shots a longer gap between balls (the Wait autos have time to spare)
-    protected long feedPauseMs() { return FEED_PAUSE_MS; }
+    // Shooting: the shooter runs at a target speed (speed control, same numbers as teleop in
+    // shooter.java), so the Control Hub adds power by itself when a ball slows the wheel. It can spin
+    // up while the robot drives. shoot() waits until the wheel is really at speed (at most
+    // SHOOTER_SPINUP_MS), then the feeder pushes balls in for FEED_MS, each burst only once the wheel
+    // is back at speed. The feeder only runs once the robot has stopped at its spot.
+    private static final double SHOOTER_SPEED = shooter.FAR_SHOT_SPEED;   // same as teleop's (4, 6) shot
+    // The speed startShooter() / shoot() use: the far shot unless setShotSpeed() changes it
+    private double shotSpeed = SHOOTER_SPEED;
+
+    // Use another shooter speed from now on (e.g. shooter.CLOSE_SHOT_SPEED for the (4, 5) shot).
+    // If the shooter is already spinning, it changes speed right away.
+    protected void setShotSpeed(double ticksPerSec) {
+        shotSpeed = ticksPerSec;
+        if (shooterStartedAt >= 0) {
+            shootmotor.setVelocity(shotSpeed);
+        }
+    }
+    // Feeding settings (FEEDER_POWER, FEED_MS, FEED_PULSE_MS / FEED_PAUSE_MS bursts, spin-up and
+    // priming) are in AutoSettings. A start file can give its shots a longer gap between balls
+    // (the Wait autos use AutoSettings.WAIT_BALL_GAP_MS).
+    protected long feedPauseMs() { return AutoSettings.FEED_PAUSE_MS; }
     // Intake: runs INTAKE_TOTAL_MS in all, and at least INTAKE_MIN_AT_SPOT_MS after the creep forward
     private static final long INTAKE_TOTAL_MS = 1500;
     private static final long INTAKE_MIN_AT_SPOT_MS = 1000;
@@ -497,13 +721,23 @@ public abstract class AutoBase extends LinearOpMode {
 
     // Spin up the shooter now, while the robot drives to where it shoots (the feeder stays off)
     public void startShooter() {
-        shootmotor.setPower(SHOOTER_POWER);
+        shootmotor.setVelocity(shotSpeed);
         shooterStartedAt = System.currentTimeMillis();
+    }
+
+    // Stop the shooter without feeding (for when an auto decides not to shoot)
+    public void stopShooter() {
+        shootmotor.setVelocity(0);
+        shooterStartedAt = -1;
+    }
+
+    private boolean shooterAtSpeed() {
+        return shooter.atSpeed(shootmotor, shotSpeed);
     }
 
     // Wait until the shooter is up to speed, then feed balls in for FEED_MS
     public void shoot() {
-        shoot(FEED_MS);
+        shoot(AutoSettings.FEED_MS);
     }
 
     // Same, feeding for feedMs instead
@@ -512,20 +746,74 @@ public abstract class AutoBase extends LinearOpMode {
             startShooter();
         }
 //        aimAtHive();
-        long ranMs = System.currentTimeMillis() - shooterStartedAt;
-        if (ranMs < SHOOTER_SPINUP_MS) {
-            sleep(SHOOTER_SPINUP_MS - ranMs);
+        // Wait until the wheel is really at speed (or SHOOTER_SPINUP_MS has passed since it started)
+        while (opModeIsActive() && !shooterAtSpeed()
+                && System.currentTimeMillis() - shooterStartedAt < AutoSettings.SHOOTER_SPINUP_MS) {
+            shooterTelemetry("spinning up");
+            sleep(10);
         }
         long feedEnd = System.currentTimeMillis() + feedMs;
-        while (opModeIsActive() && System.currentTimeMillis() < feedEnd) {
-            feeder.setPower(FEEDER_POWER);
-            sleep(Math.min(FEED_PULSE_MS, Math.max(0, feedEnd - System.currentTimeMillis())));
+        if (AutoSettings.PRIME_FEEDER) {
+            // Run the feeder nonstop until the first ball reaches the wheel (it slows down), so the
+            // first ball goes out right away instead of after several short bursts
+            long primeEnd = Math.min(System.currentTimeMillis() + AutoSettings.PRIME_MAX_MS, feedEnd);
+            feeder.setPower(AutoSettings.FEEDER_POWER);
+            BeeDashboard.feederPower = AutoSettings.FEEDER_POWER;
+            shooterTelemetry("priming");
+            while (opModeIsActive() && System.currentTimeMillis() < primeEnd
+                    && shootmotor.getVelocity() >= shotSpeed - shooter.SPEED_TOLERANCE) {
+                sleepLogging(10);
+            }
             feeder.setPower(0);
-            sleep(Math.min(feedPauseMs(), Math.max(0, feedEnd - System.currentTimeMillis())));
+            BeeDashboard.feederPower = 0;
+        }
+        long lastAtSpeed = System.currentTimeMillis();
+        while (opModeIsActive() && System.currentTimeMillis() < feedEnd) {
+            long now = System.currentTimeMillis();
+            if (shooterAtSpeed()) {
+                lastAtSpeed = now;
+            } else if (now - lastAtSpeed < AutoSettings.SPEED_WAIT_MAX_MS) {
+                // A ball slowed the wheel: hold the next burst until it's back at speed
+                feeder.setPower(0);
+            BeeDashboard.feederPower = 0;
+                shooterTelemetry("slowed down, waiting");
+                sleep(10);
+                continue;
+            }
+            feeder.setPower(AutoSettings.FEEDER_POWER);
+            BeeDashboard.feederPower = AutoSettings.FEEDER_POWER;
+            shooterTelemetry("feeding");   // after the feeder is on, so the match log sees it
+            sleepLogging(Math.min(AutoSettings.FEED_PULSE_MS, Math.max(0, feedEnd - System.currentTimeMillis())));
+            feeder.setPower(0);
+            BeeDashboard.feederPower = 0;
+            sleepLogging(Math.min(feedPauseMs(), Math.max(0, feedEnd - System.currentTimeMillis())));
         }
         feeder.setPower(0);
-        shootmotor.setPower(0);
+        BeeDashboard.feederPower = 0;
+        shootmotor.setVelocity(0);
         shooterStartedAt = -1;
+    }
+
+    // Like sleep(), but keeps writing the shooter speed to the match log meanwhile, so the dip
+    // when a ball leaves is recorded (match_tools.py finds the shots from those dips)
+    private void sleepLogging(long ms) {
+        long end = System.currentTimeMillis() + ms;
+        while (opModeIsActive() && System.currentTimeMillis() < end) {
+            BeeDashboard.shooterSpeed = shootmotor.getVelocity();
+            MatchLogger.row("AUTO", x, y, realHeading(), BeeDashboard.shooterRpm(), BeeDashboard.shooterTargetRpm(),
+                    BeeDashboard.feederPower, BeeDashboard.goalX, BeeDashboard.goalY, "feeding", null);
+            if (tagCamera != null) {
+                tagCamera.recordTick();
+            }
+            sleep(Math.min(10, Math.max(0, end - System.currentTimeMillis())));
+        }
+    }
+
+    private void shooterTelemetry(String state) {
+        telemetry.addData("Shooter", state);
+        telemetry.addData("Shooter Speed", "%.0f / %.0f ticks/s", shootmotor.getVelocity(), shotSpeed);
+        telemetry.update();
+        sendDashboard(state);
     }
 
 //    // Aiming before a shot: give up after AIM_TIMEOUT_MS, or sooner if the tag can't be seen.

@@ -25,17 +25,19 @@ import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
  *   by hand a quarter turn to the LEFT (counter-clockwise seen from above). The right setting
  *   reads Yaw about +90 while Pitch and Roll stay near 0. Put that USB direction in AutoBase.
  *
- * Calibrating (motors off, push by hand):
- *   Push straight forward exactly one tile (24 in): "ticksPerInch should be" goes in AutoBase.
- *   Press A, push straight sideways one tile: "strafeEfficiency should be" goes in AutoBase.
+ * Calibrating: the "Tracking Calibration" OpMode does this more accurately (longer distance,
+ * plus a drift check). Its numbers go in DriveCalibration.
+ * Quick version here (motors off, push by hand):
+ *   Push straight forward exactly one tile (24 in): "ticksPerInch should be" goes in DriveCalibration.
+ *   Press A, push straight sideways one tile: "strafeEfficiency should be" goes in DriveCalibration.
  */
 @TeleOp(name = "Odometry Test", group = "Test")
 public class OdometryTest extends LinearOpMode {
 
     private static final double TILE_INCHES = 24;
 
-    // Must match AutoBase
-    private static final double TICKS_PER_INCH = 41.8;
+    // Same as AutoBase
+    private static final double TICKS_PER_INCH = DriveCalibration.TICKS_PER_INCH;
     private static final boolean BACK_ENCODERS_SWAPPED = false;
 
     private DcMotor lf, rf, lr, rr;

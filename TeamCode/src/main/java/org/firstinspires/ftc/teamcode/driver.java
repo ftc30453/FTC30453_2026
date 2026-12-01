@@ -17,12 +17,14 @@ public class driver {
     private final DcMotorEx backLeft;
     private final DcMotorEx backRight;
     private static final double TICKS_PER_REV = 537.7;
+    // goBILDA 312 rpm drive motors: full speed in encoder ticks per second
+    private static final double MAX_TICKS_PER_SEC = TICKS_PER_REV * 312 / 60.0;
     // IMU for field-centric driving
     private final IMU imu;
     // Camera: Back records. Hold-A AprilTag aiming is commented out in drive().
     private final TagAimer aimer;
-    // Press Start to switch between robot view and field view
-    private boolean fieldCentric = false;
+    // Press Start to switch between robot view and field view. Starts in field view.
+    private boolean fieldCentric = true;
     private boolean viewButtonWasDown = false;
     // Set to true if, in field view, the robot drives the wrong way after it has turned
     private static final boolean FIELD_HEADING_REVERSED = false;
@@ -69,7 +71,14 @@ public class driver {
         imu.initialize(parameters);
 
         aimer = new TagAimer(hardwareMap);
+
+        // Live position for the dashboard (starts where the last auto ended)
+        odometry = new BeeOdometry(hardwareMap);
+        BeeDashboard.startLog("Teleop");   // new match log file for this teleop
     }
+
+    // Where the robot is, from the wheel encoders and IMU (shown on telemetry and the dashboard)
+    private final BeeOdometry odometry;
 
     public void drive(Gamepad gamepad) {
         long currentLoopTime = System.nanoTime();
@@ -266,25 +275,12 @@ public class driver {
         frontRight.setPower(frontRightPower);
         backLeft.setPower(backLeftPower);
         backRight.setPower(backRightPower);
-        // Motor powers
-        telemetry.addData("Front Left Power", frontLeftPower);
-        telemetry.addData("Front Right Power", frontRightPower);
-        telemetry.addData("Back Left Power", backLeftPower);
-        telemetry.addData("Back Right Power", backRightPower);
-
-// Encoders
-
-
-// RPM calculations
-        double flRPM = (frontLeft.getVelocity() * 60.0) / TICKS_PER_REV;
-        double frRPM = (frontRight.getVelocity() * 60.0) / TICKS_PER_REV;
-        double blRPM = (backLeft.getVelocity() * 60.0) / TICKS_PER_REV;
-        double brRPM = (backRight.getVelocity() * 60.0) / TICKS_PER_REV;
-
-        telemetry.addData("FL RPM", flRPM);
-        telemetry.addData("FR RPM", frRPM);
-        telemetry.addData("BL RPM", blRPM);
-        telemetry.addData("BR RPM", brRPM);
+        // Real wheel speeds from the encoders, on the same -1..1 scale as motor power
+        // (1 = full speed), so they read like the power numbers did. Two lines: front and back.
+        telemetry.addData("Front speed", "FL %+.2f   FR %+.2f",
+                realSpeed(frontLeft), realSpeed(frontRight));
+        telemetry.addData("Back speed", "BL %+.2f   BR %+.2f",
+                realSpeed(backLeft), realSpeed(backRight));
 
 // Driver inputs
         telemetry.addData("Joystick Y", y);
@@ -298,7 +294,21 @@ public class driver {
         //loop speed read
         telemetry.addData("Loop Time ms", loopMs);
         telemetry.addData("Loop Rate Hz", loopHz);
-        telemetry.update();
+
+        // Live location: Driver Station line, plus the field drawing on the dashboard
+        odometry.update(gamepad.y);
+        telemetry.addData("Location", "col %.2f  row %.2f  heading %.0f%s",
+                odometry.col(), odometry.row(), odometry.heading,
+                odometry.startedFromAuto ? "" : " (start guessed: run an auto first)");
+        BeeDashboard.send("TELEOP", odometry.x, odometry.y, odometry.heading, null);
+
+        // No telemetry.update() here: the teleop calls it once per loop, after the shooter has
+        // added its lines too. Updating here as well made the screen flip between the two.
+    }
+
+    // A wheel's real speed as a fraction of full speed (-1..1), like motor power
+    private static double realSpeed(DcMotorEx motor) {
+        return motor.getVelocity() / MAX_TICKS_PER_SEC;
     }
 
     // 0 inside STICK_DEADZONE, so stick drift doesn't move the robot
