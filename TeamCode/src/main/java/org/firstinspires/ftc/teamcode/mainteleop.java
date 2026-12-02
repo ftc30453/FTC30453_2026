@@ -11,15 +11,14 @@ public class mainteleop extends LinearOpMode {
     private driver driver;
     private intaker intaker;
     private shooter shooter;
-
-
+    private DepollenArm depollenArm;
 
     @Override
     public void runOpMode() throws InterruptedException {
         driver = new driver(hardwareMap, telemetry);
-        intaker = new intaker(hardwareMap, telemetry);
+        intaker intaker = new intaker(hardwareMap, telemetry);
         shooter = new shooter(hardwareMap, telemetry);
-
+        depollenArm = new DepollenArm(hardwareMap, telemetry);
 
         // Intake Mechanism
 
@@ -36,11 +35,13 @@ public class mainteleop extends LinearOpMode {
             driver.drive(gamepad1);
             shooter.shoot(gamepad1);
             intaker.intake(gamepad1);
+            // On single-player gamepad1: Right Stick Click (R3) toggles depollen arm
+            // to avoid clashing with A (shot switch) or D-Pad (precision drive)
+            depollenArm.control(gamepad1.right_stick_button, false, false);
 
             // --- DASHBOARD ---
             telemetry.addData("Status", "Run Time: " + runtime);
             telemetry.update();
         }
     }
-    }
-
+}
