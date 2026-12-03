@@ -26,10 +26,16 @@ public class DepollenArm {
 
     public DepollenArm(HardwareMap hardwareMap, Telemetry telemetry) {
         this.telemetry = telemetry;
-        armServo = hardwareMap.get(Servo.class, "depollen_arm");
 
-        // Start in the stowed (upright) position
-        armServo.setPosition(STOWED_POSITION);
+        Servo tempServo = null;
+        try {
+            tempServo = hardwareMap.get(Servo.class, "depollen_arm");
+            tempServo.setPosition(STOWED_POSITION);
+        } catch (Exception e) {
+            // Hardware device not found in Robot Configuration
+            telemetry.addData("WARNING", "depollen_arm NOT found in Robot Configuration!");
+        }
+        this.armServo = tempServo;
     }
 
     /**
@@ -55,11 +61,15 @@ public class DepollenArm {
             isDeployed = true;  // Deploy forward
         }
 
-        double targetPosition = isDeployed ? DEPLOYED_POSITION : STOWED_POSITION;
-        armServo.setPosition(targetPosition);
+        if (armServo != null) {
+            double targetPosition = isDeployed ? DEPLOYED_POSITION : STOWED_POSITION;
+            armServo.setPosition(targetPosition);
 
-        telemetry.addData("Depollen Arm", "%s (pos %.2f)",
-                isDeployed ? "DEPLOYED (Front)" : "STOWED (Upright)", targetPosition);
+            telemetry.addData("Depollen Arm", "%s (pos %.2f)",
+                    isDeployed ? "DEPLOYED (Front)" : "STOWED (Upright)", targetPosition);
+        } else {
+            telemetry.addData("Depollen Arm", "DISABLED (add 'depollen_arm' to Driver Hub config)");
+        }
     }
 
     public boolean isDeployed() {
@@ -68,6 +78,8 @@ public class DepollenArm {
 
     public void setDeployed(boolean deployed) {
         this.isDeployed = deployed;
-        armServo.setPosition(isDeployed ? DEPLOYED_POSITION : STOWED_POSITION);
+        if (armServo != null) {
+            armServo.setPosition(isDeployed ? DEPLOYED_POSITION : STOWED_POSITION);
+        }
     }
 }
