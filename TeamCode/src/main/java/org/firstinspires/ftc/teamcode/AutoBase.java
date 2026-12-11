@@ -123,6 +123,9 @@ public abstract class AutoBase extends LinearOpMode {
         leftIntake.setDirection(CRServo.Direction.REVERSE);
         rightIntake.setDirection(CRServo.Direction.FORWARD);
 
+        // Lock depollen arm in stowed position (0.18) for the duration of autonomous
+        DepollenArm depollenArm = new DepollenArm(hardwareMap, telemetry);
+
         imu = hardwareMap.get(IMU.class, "imu");
 
         // Same hub mounting as driver.java

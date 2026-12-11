@@ -37,7 +37,7 @@ public class mainteleop extends LinearOpMode {
             intaker.intake(gamepad1);
             // On single-player gamepad1: Right Stick Click (R3) toggles depollen arm
             // to avoid clashing with A (shot switch) or D-Pad (precision drive)
-            depollenArm.control(gamepad1.right_stick_button, false, false);
+            depollenArm.control(gamepad1.right_stick_button);
 
             // --- DASHBOARD ---
             telemetry.addData("Status", "Run Time: " + runtime);

@@ -18,19 +18,17 @@ public class DepollenArm {
 
     // --- Tunable Servo Positions ---
     // Stowed position (Upright position when not in use)
-    public static double STOWED_POSITION = 0.20;
+    public static double STOWED_POSITION = 0.18;
 
-    // Deployed position (Swung forward > 90 degrees into working position)
-    public static double DEPLOYED_POSITION = 0.66;
+    // Deployed position (Swung forward into working position)
+    public static double DEPLOYED_POSITION = 0.64;
 
     // State tracking
     private boolean isDeployed = false;
     private double currentPosition = STOWED_POSITION;
 
-    // Edge detection for buttons
-    private boolean aWasDown = false;
-    private boolean dpadUpWasDown = false;
-    private boolean dpadDownWasDown = false;
+    // Edge detection for toggle button
+    private boolean buttonWasDown = false;
 
     public DepollenArm(HardwareMap hardwareMap, Telemetry telemetry) {
         this.telemetry = telemetry;
@@ -76,45 +74,30 @@ public class DepollenArm {
     }
 
     /**
-     * Controls the depollen arm position using Gamepad 2:
-     * - Press 'A': Toggles between STOWED (0.05) and DEPLOYED (0.55).
-     * - Press 'D-Pad Up': Nudges position BACK/UPRIGHT in small 0.02 steps.
-     * - Press 'D-Pad Down': Nudges position FORWARD in small 0.02 steps.
+     * Toggles arm between STOWED (0.18) and DEPLOYED (0.64) using a single toggle button.
      */
-    public void control(Gamepad gamepad) {
-        control(gamepad.a, gamepad.dpad_up, gamepad.dpad_down);
-    }
-
-    /**
-     * Flexible control method allowing custom button mapping.
-     */
-    public void control(boolean toggleButton, boolean stepBackButton, boolean stepForwardButton) {
-        // Toggle state when 'A' is pressed
-        if (toggleButton && !aWasDown) {
+    public void control(boolean toggleButton) {
+        if (toggleButton && !buttonWasDown) {
             isDeployed = !isDeployed;
             currentPosition = isDeployed ? DEPLOYED_POSITION : STOWED_POSITION;
         }
-        aWasDown = toggleButton;
-
-        // Step fine-tuning using D-Pad
-        if (stepBackButton && !dpadUpWasDown) {
-            currentPosition = Math.max(0.0, currentPosition - 0.02);
-        }
-        dpadUpWasDown = stepBackButton;
-
-        if (stepForwardButton && !dpadDownWasDown) {
-            currentPosition = Math.min(1.0, currentPosition + 0.02);
-        }
-        dpadDownWasDown = stepForwardButton;
+        buttonWasDown = toggleButton;
 
         if (armServo != null) {
             armServo.setPosition(currentPosition);
 
-            telemetry.addData("Depollen Arm", "%s (Pos: %.2f)  [D-Pad Up/Down to fine tune]",
+            telemetry.addData("Depollen Arm", "%s (Pos: %.2f)",
                     isDeployed ? "DEPLOYED" : "STOWED", currentPosition);
         } else {
             telemetry.addData("Depollen Arm", "DISABLED (add 'depollen_arm' to Driver Hub config)");
         }
+    }
+
+    /**
+     * Controls arm position using a Gamepad (defaults to button 'A').
+     */
+    public void control(Gamepad gamepad) {
+        control(gamepad.a);
     }
 
     public boolean isDeployed() {

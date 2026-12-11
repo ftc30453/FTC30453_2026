@@ -121,7 +121,7 @@ public class shooter {
         if (gamepad.b) {
             feederPower = -1;
         }
-        else if (ready && (AUTO_FEED || gamepad.x)) {
+        else if ((ready && AUTO_FEED) || gamepad.x) {
             feederPower = 1;
         }
         feederMotor.setPower(feederPower);
@@ -131,6 +131,7 @@ public class shooter {
                 : "(4, 6) FAR   (" + switchName + " = close)");
         telemetry.addData("Shooter Speed", "%.0f / %.0f ticks/s", speed, shotSpeed);
         telemetry.addData("Feeder", gamepad.b ? "REVERSE (B)"
+                : gamepad.x ? "FORWARD OVERRIDE (X)"
                 : ready ? (AUTO_FEED ? "AUTO FEEDING" : "READY (X = feed)")
                 : !triggerAtShot ? "locked: pull the right trigger further"
                 : "locked: shooter getting up to speed");
