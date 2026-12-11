@@ -119,7 +119,7 @@ public abstract class AutoBase extends LinearOpMode {
         rightIntake = hardwareMap.get(CRServo.class, "right_intake");
 
         // Same directions as teleop's intaker, so power 1 pulls balls in
-        intakemotor.setDirection(DcMotor.Direction.REVERSE);
+        intakemotor.setDirection(DcMotor.Direction.FORWARD);
         leftIntake.setDirection(CRServo.Direction.REVERSE);
         rightIntake.setDirection(CRServo.Direction.FORWARD);
 

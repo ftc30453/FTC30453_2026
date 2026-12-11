@@ -28,7 +28,7 @@ public class intaker {
         leftIntakeServo = hardwareMap.get(CRServo.class, "left_intake");
         rightIntakeServo = hardwareMap.get(CRServo.class, "right_intake");
         // Intake direction: You may need to flip these (REVERSE) depending on your wiring
-        intakeMotor.setDirection(DcMotor.Direction.REVERSE);
+        intakeMotor.setDirection(DcMotor.Direction.FORWARD);
         leftIntakeServo.setDirection(CRServo.Direction.REVERSE);
         rightIntakeServo.setDirection(CRServo.Direction.FORWARD); // Usually one is reversed to "pull in"
 
